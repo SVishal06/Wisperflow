@@ -95,11 +95,12 @@ def _checkin_row(row: sqlite3.Row) -> dict:
     return d
 
 
-def add_checkin(patient_id: int, **fields) -> dict:
+def add_checkin(patient_id: int, created_at: str | None = None, **fields) -> dict:
+    """created_at defaults to now; the seed script passes past timestamps."""
     values = {k: json.dumps(v, ensure_ascii=False) if k in JSON_COLUMNS else v
               for k, v in fields.items()}
     values["drift"] = int(bool(values["drift"]))
-    values.update(patient_id=patient_id, created_at=now())
+    values.update(patient_id=patient_id, created_at=created_at or now())
     cols = ", ".join(values)
     marks = ", ".join("?" for _ in values)
     with connect() as c:
