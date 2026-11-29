@@ -8,6 +8,9 @@ hospitals in India, built for the Wispr Flow x Scaler "India Runs on Voice" hack
 
 > Prototype, not a medical device. Suno is an early-warning aid for health workers and
 > does not diagnose anything.
+>
+> Risk and voice-drift thresholds are **prototype thresholds, not clinically validated**.
+> See [docs/SPEC.md](docs/SPEC.md).
 
 _Full README (architecture, setup, demo walkthrough, limitations) is written in build step 12._
 
