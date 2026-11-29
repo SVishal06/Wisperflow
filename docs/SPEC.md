@@ -58,3 +58,11 @@ Prompt rule: only mark a symptom true if the patient actually said it; never inf
 
 ## Step 8: API (for later)
 FastAPI app object named `app` in app/main.py. POST /api/patients (name, language, anchor_text), POST /api/checkin (patient_id, chat_audio, anchor_audio), GET /api/patients, GET /api/patients/{id}/history. Serve static/ at /. The check-in response includes transcript, symptoms, features, z-scores, drift, risk, reasons, reply_text. SQLite tables: patients, checkins.
+
+## Decisions
+Approved by the team after steps 2, 3 and 6 were built.
+- Baseline progress counting: a recording made while the baseline is building counts toward it. With k-1 prior anchor recordings the current one is baseline recording k (shown "k/5"). With 4 prior, the 5th shows "5/5"; the 6th recording is the first one compared against the baseline.
+- duration_s: computed and shown, but gets no z-score (the spec gives it no MAD floor). z-scores are computed for jitter, shimmer, hnr, f0_mean and f0_sd.
+- Drift threshold is strict: a feature counts only when z > +2 (jitter, shimmer) or z < -2 (HNR). Exactly ±2 does not count.
+- Extra reason lines: "Voice: no drift from baseline" when the baseline is ready and there is no drift; "Fatigue alone without voice drift: no escalation" when fatigue is the only symptom and the level is GREEN.
+- Reply translation: Gemini translates reply_text into the patient's language. The check-in response returns both reply_text_en and reply_text_native (for English patients they are the same, no Gemini call).

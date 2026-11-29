@@ -1,25 +1,28 @@
-"""External API wrappers.
-
-STT: Google Gemini (audio in, verbatim transcript out). REST docs:
+"""External API wrappers. Everything uses Google Gemini over REST:
 https://ai.google.dev/api/generate-content and https://ai.google.dev/gemini-api/docs/audio
-LLM (symptom extraction) and TTS (spoken reply) also use Gemini; added in steps 5 and 7.
 
-The STT interface is `transcribe(wav_path, language, hints) -> Transcript`; callers
-should use that and not depend on the concrete provider class.
+- STT: `transcribe(wav_path, language, hints) -> Transcript` (verbatim, no translation)
+- Symptom extraction (docs/SPEC.md step 5): `extract_symptoms(transcript, language) -> Symptoms`
+- Reply translation: `translate_reply(text_en, language) -> str`
+
+Callers use these functions and not the concrete client classes.
 """
 from __future__ import annotations
 
 import base64
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 load_dotenv()
 
 HTTP_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
+DEFAULT_MODEL = "gemini-3.5-flash"
 
 
 class ProviderError(Exception):
@@ -42,6 +45,50 @@ def _require_key(var: str) -> str:
 
 LANGUAGE_NAMES = {"ta": "Tamil", "hi": "Hindi", "en": "English"}
 
+
+def language_name(code: str) -> str:
+    return LANGUAGE_NAMES.get(code, code)
+
+
+class GeminiClient:
+    """Minimal generateContent client: send parts, get the answer text back."""
+
+    BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+    DEFAULT_MODEL = DEFAULT_MODEL
+    MODEL_ENV = ""  # optional env var that overrides the model for this client
+
+    def __init__(self, api_key: str | None = None, model: str | None = None,
+                 client: httpx.Client | None = None):
+        self.api_key = api_key or _require_key("GEMINI_API_KEY")
+        env_model = os.getenv(self.MODEL_ENV, "").strip() if self.MODEL_ENV else ""
+        self.model = model or env_model or self.DEFAULT_MODEL
+        self.client = client or httpx.Client(timeout=HTTP_TIMEOUT)
+
+    def generate(self, parts: list[dict], generation_config: dict) -> tuple[str, dict]:
+        body = {"contents": [{"role": "user", "parts": parts}],
+                "generationConfig": generation_config}
+        url = f"{self.BASE_URL}/{self.model}:generateContent"
+        try:
+            resp = self.client.post(url, json=body, headers={"x-goog-api-key": self.api_key})
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"Gemini request failed: {exc}") from exc
+        if resp.status_code != 200:
+            raise ProviderError(f"Gemini HTTP {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+        candidates = data.get("candidates") or []
+        if not candidates:
+            reason = (data.get("promptFeedback") or {}).get("blockReason", "no candidates")
+            raise ProviderError(f"Gemini returned no output: {reason}")
+        out_parts = (candidates[0].get("content") or {}).get("parts") or []
+        # Skip any "thought" parts some models return; keep only the answer text.
+        text = "".join(p.get("text", "") for p in out_parts if not p.get("thought"))
+        return text.strip(), data
+
+
+# ---------------------------------------------------------------------------
+# Speech-to-text
+# ---------------------------------------------------------------------------
+
 STT_PROMPT = """\
 Transcribe this audio recording verbatim.
 
@@ -57,18 +104,11 @@ no timestamps, no notes, no markdown.
 - If there is no intelligible speech, output nothing.{hints}"""
 
 
-class GeminiSTT:
+class GeminiSTT(GeminiClient):
     """POST the wav inline (base64) to generateContent with a verbatim-transcription prompt."""
 
-    BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-    DEFAULT_MODEL = "gemini-3.5-flash"
+    MODEL_ENV = "GEMINI_STT_MODEL"
     MAX_BYTES = 20 * 1024 * 1024  # documented limit for inline data (whole request)
-
-    def __init__(self, api_key: str | None = None, model: str | None = None,
-                 client: httpx.Client | None = None):
-        self.api_key = api_key or _require_key("GEMINI_API_KEY")
-        self.model = model or os.getenv("GEMINI_STT_MODEL", "").strip() or self.DEFAULT_MODEL
-        self.client = client or httpx.Client(timeout=HTTP_TIMEOUT)
 
     def transcribe(self, wav_path: str | Path, language: str,
                    hints: list[str] | None = None) -> Transcript:
@@ -81,36 +121,134 @@ class GeminiSTT:
         if hints:
             hint_text = ("\n- Words that may appear (spell them like this if you hear them): "
                          + ", ".join(hints))
-        prompt = STT_PROMPT.format(language=LANGUAGE_NAMES.get(language, language),
-                                   hints=hint_text)
-        body = {
-            "contents": [{
-                "role": "user",
-                "parts": [
-                    {"text": prompt},
-                    {"inline_data": {"mime_type": "audio/wav",
-                                     "data": base64.b64encode(audio).decode("ascii")}},
-                ],
-            }],
-            "generationConfig": {"temperature": 0, "responseMimeType": "text/plain"},
-        }
-        url = f"{self.BASE_URL}/{self.model}:generateContent"
-        try:
-            resp = self.client.post(url, json=body, headers={"x-goog-api-key": self.api_key})
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"Gemini request failed: {exc}") from exc
-        if resp.status_code != 200:
-            raise ProviderError(f"Gemini HTTP {resp.status_code}: {resp.text[:300]}")
-        data = resp.json()
-        candidates = data.get("candidates") or []
-        if not candidates:
-            reason = (data.get("promptFeedback") or {}).get("blockReason", "no candidates")
-            raise ProviderError(f"Gemini returned no transcript: {reason}")
-        parts = (candidates[0].get("content") or {}).get("parts") or []
-        # Skip any "thought" parts some models return; keep only the answer text.
-        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
-        return Transcript(text=text.strip(), language=None, raw=data)
+        prompt = STT_PROMPT.format(language=language_name(language), hints=hint_text)
+        parts = [
+            {"text": prompt},
+            {"inline_data": {"mime_type": "audio/wav",
+                             "data": base64.b64encode(audio).decode("ascii")}},
+        ]
+        text, data = self.generate(parts, {"temperature": 0, "responseMimeType": "text/plain"})
+        return Transcript(text=text, language=None, raw=data)
 
 
 def transcribe(wav_path: str | Path, language: str, hints: list[str] | None = None) -> Transcript:
     return GeminiSTT().transcribe(wav_path, language, hints)
+
+
+# ---------------------------------------------------------------------------
+# Symptom extraction (docs/SPEC.md step 5)
+# ---------------------------------------------------------------------------
+
+class Symptoms(BaseModel):
+    """Strict: every field required, exact types, no extra keys."""
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    breathless_lying_flat: bool
+    night_breathlessness: bool
+    ankle_swelling: bool
+    breathless_on_exertion: bool
+    breathless_at_rest: bool
+    chest_pain: bool
+    low_urine: bool
+    fatigue: bool
+    summary_en: str
+    summary_native: str
+
+
+SYMPTOM_FIELDS = {
+    "breathless_lying_flat": "breathless when lying flat, or needs extra pillows to sleep",
+    "night_breathlessness": "wakes up at night short of breath",
+    "ankle_swelling": "swelling of the ankles, feet or legs",
+    "breathless_on_exertion": "breathless when walking, climbing stairs or working",
+    "breathless_at_rest": "breathless while sitting or resting",
+    "chest_pain": "chest pain, pressure or tightness",
+    "low_urine": "passing less urine than usual",
+    "fatigue": "unusually tired or weak",
+}
+
+SYMPTOM_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        **{name: {"type": "BOOLEAN"} for name in SYMPTOM_FIELDS},
+        "summary_en": {"type": "STRING"},
+        "summary_native": {"type": "STRING"},
+    },
+    "required": [*SYMPTOM_FIELDS, "summary_en", "summary_native"],
+    "propertyOrdering": [*SYMPTOM_FIELDS, "summary_en", "summary_native"],
+}
+
+SYMPTOM_PROMPT = """\
+You read the transcript of a heart-failure patient's daily voice check-in. The patient \
+speaks {language}, possibly mixed with English.
+
+For each symptom below, set it to true ONLY if the patient actually said they have it \
+today or recently. Never infer, guess or assume. If the patient did not mention it, \
+said they do not have it, or it is unclear, set it to false.
+
+Symptoms:
+{fields}
+
+Also write:
+- summary_en: one or two short sentences in English of what the patient said.
+- summary_native: the same summary in {language}, in its native script.
+
+Return only a JSON object with exactly these keys: {keys}.
+
+Transcript:
+\"\"\"{transcript}\"\"\""""
+
+
+class GeminiSymptoms(GeminiClient):
+    def extract(self, transcript: str, language: str) -> Symptoms:
+        name = language_name(language)
+        prompt = SYMPTOM_PROMPT.format(
+            language=name,
+            fields="\n".join(f"- {k}: {v}" for k, v in SYMPTOM_FIELDS.items()),
+            keys=", ".join(Symptoms.model_fields),
+            transcript=transcript,
+        )
+        config = {"temperature": 0, "responseMimeType": "application/json",
+                  "responseSchema": SYMPTOM_SCHEMA}
+        last_error = ""
+        for _attempt in range(2):  # one retry on parse/validation failure
+            text, _ = self.generate([{"text": prompt}], config)
+            try:
+                return Symptoms.model_validate_json(text)
+            except (ValidationError, json.JSONDecodeError, ValueError) as exc:
+                last_error = str(exc).splitlines()[0]
+        raise ProviderError(f"symptom JSON invalid after retry: {last_error}")
+
+
+def extract_symptoms(transcript: str, language: str) -> Symptoms:
+    return GeminiSymptoms().extract(transcript, language)
+
+
+# ---------------------------------------------------------------------------
+# Reply translation
+# ---------------------------------------------------------------------------
+
+TRANSLATE_PROMPT = """\
+Translate this short message for a patient into {language}.
+- Use simple, everyday spoken {language} in its native script, polite and warm.
+- Keep the meaning exactly; do not add or remove anything. Keep numbers as digits \
+(for example the phone number 108).
+- Output only the translation as plain text.
+
+Message: {text}"""
+
+
+class GeminiTranslate(GeminiClient):
+    def translate(self, text: str, language: str) -> str:
+        prompt = TRANSLATE_PROMPT.format(language=language_name(language), text=text)
+        out, _ = self.generate([{"text": prompt}],
+                               {"temperature": 0, "responseMimeType": "text/plain"})
+        if not out:
+            raise ProviderError("Gemini returned an empty translation")
+        return out
+
+
+def translate_reply(text_en: str, language: str) -> str:
+    """English patients get the English text back without an API call."""
+    if language == "en":
+        return text_en
+    return GeminiTranslate().translate(text_en, language)

@@ -76,3 +76,82 @@ def test_missing_key_is_clear(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     with pytest.raises(ProviderError, match="GEMINI_API_KEY"):
         GeminiSTT()
+
+
+# --- symptom extraction (step 5) and reply translation, Gemini mocked ----------
+
+from app.providers import GeminiSymptoms, GeminiTranslate, Symptoms, translate_reply  # noqa: E402
+
+GOOD = {
+    "breathless_lying_flat": True, "night_breathlessness": False, "ankle_swelling": True,
+    "breathless_on_exertion": False, "breathless_at_rest": False, "chest_pain": False,
+    "low_urine": False, "fatigue": False,
+    "summary_en": "Needs two pillows; ankles swollen.",
+    "summary_native": "இரண்டு தலையணை வேண்டும்; கணுக்கால் வீக்கம்.",
+}
+
+
+def client_sequence(payloads, seen):
+    """Return each JSON payload in turn; record every request."""
+    it = iter(payloads)
+
+    def handler(request):
+        seen.setdefault("requests", []).append(request)
+        return httpx.Response(200, json=next(it))
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_symptoms_request_and_parse():
+    seen = {}
+    c = client_sequence([ok({"text": json.dumps(GOOD, ensure_ascii=False)})], seen)
+    s = GeminiSymptoms(api_key="k", client=c).extract("இரண்டு தலையணை வேணும்", "ta")
+    assert isinstance(s, Symptoms) and s.breathless_lying_flat and s.ankle_swelling
+    assert not s.chest_pain
+    body = json.loads(seen["requests"][0].content)
+    prompt = body["contents"][0]["parts"][0]["text"]
+    assert "Never infer" in prompt and "இரண்டு தலையணை வேணும்" in prompt and "Tamil" in prompt
+    cfg = body["generationConfig"]
+    assert cfg["responseMimeType"] == "application/json"
+    assert set(cfg["responseSchema"]["required"]) == set(GOOD)
+    assert str(seen["requests"][0].url).endswith("/gemini-3.5-flash:generateContent")
+
+
+@pytest.mark.parametrize("bad", [
+    "not json at all",
+    json.dumps({**GOOD, "chest_pain": "no"}),                       # wrong type (strict)
+    json.dumps({k: v for k, v in GOOD.items() if k != "fatigue"}),  # missing field
+    json.dumps({**GOOD, "fever": True}),                            # extra field
+])
+def test_symptoms_retry_once_then_succeed(bad):
+    seen = {}
+    c = client_sequence([ok({"text": bad}), ok({"text": json.dumps(GOOD)})], seen)
+    s = GeminiSymptoms(api_key="k", client=c).extract("x", "ta")
+    assert s.ankle_swelling and len(seen["requests"]) == 2
+
+
+def test_symptoms_fail_after_one_retry():
+    seen = {}
+    c = client_sequence([ok({"text": "{"}), ok({"text": "[]"}), ok({"text": "{}"})], seen)
+    with pytest.raises(ProviderError, match="after retry"):
+        GeminiSymptoms(api_key="k", client=c).extract("x", "hi")
+    assert len(seen["requests"]) == 2
+
+
+def test_translate_reply():
+    seen = {}
+    c = client_sequence([ok({"text": " நன்றி. மாத்திரைகளை எடுத்துக்கொள்ளுங்கள். \n"})], seen)
+    out = GeminiTranslate(api_key="k", client=c).translate("Thank you. Take your tablets.", "ta")
+    assert out == "நன்றி. மாத்திரைகளை எடுத்துக்கொள்ளுங்கள்."
+    prompt = json.loads(seen["requests"][0].content)["contents"][0]["parts"][0]["text"]
+    assert "Tamil" in prompt and "Thank you. Take your tablets." in prompt and "108" in prompt
+
+
+def test_translate_empty_is_error():
+    c = client_sequence([ok({"text": "  "})], {})
+    with pytest.raises(ProviderError, match="empty"):
+        GeminiTranslate(api_key="k", client=c).translate("Hi", "hi")
+
+
+def test_translate_english_makes_no_call(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)  # would raise if a client were built
+    assert translate_reply("Thank you.", "en") == "Thank you."
