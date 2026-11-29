@@ -1,7 +1,7 @@
 """Quick live STT check on a saved recording.
 
 Usage:
-  .venv\\Scripts\\python scripts\\try_stt.py samples\\tamil_chat.m4a --lang ta
+  .venv\\Scripts\\python scripts\\try_stt.py samples/tamil_chat.m4a.mp3 --lang ta
 
 The original file is left untouched; the 16 kHz mono wav (the same file
 parselmouth analyses) is written next to it as <name>.16k.wav.
@@ -38,8 +38,8 @@ def main():
         result = transcribe(wav, args.lang)
     except ProviderError as e:
         sys.exit(f"STT error: {e}")
-    print(f"Wispr Flow: {time.perf_counter() - t0:.1f}s")
-    print(f"language : {result.language}")
+    print(f"Gemini STT: {time.perf_counter() - t0:.1f}s")
+    print(f"language : {args.lang} (requested)")
     print(f"transcript: {result.text}")
 
 
