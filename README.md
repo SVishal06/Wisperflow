@@ -16,23 +16,23 @@ _Full README (architecture, setup, demo walkthrough, limitations) is written in 
 ```bash
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-copy .env.example .env      # then fill in WISPR_API_KEY (and SARVAM_API_KEY for fallback/TTS)
+copy .env.example .env      # then fill in WISPR_API_KEY and GEMINI_API_KEY
 .venv\Scripts\python -m pytest -q
 ```
 
 ffmpeg: used from `FFMPEG_PATH`, else from PATH, else the binary bundled with `imageio-ffmpeg`.
 
-## Speech-to-text providers
+## External services
 
-| `STT_PROVIDER` | Role | Notes |
+| Service | Used for | Key |
 |---|---|---|
-| `wispr` (default) | Primary | Wispr Flow REST API, base64 16 kHz PCM16 wav |
-| `sarvam` | Fallback | Sarvam AI `saaras:v4`; used automatically if Wispr fails and `SARVAM_API_KEY` is set |
+| Wispr Flow REST API | Speech-to-text (Tamil, Hindi, code-mixed) | `WISPR_API_KEY` |
+| Google Gemini | Symptom extraction (JSON) and spoken reply (TTS) | `GEMINI_API_KEY` |
 
-The same uploaded recording is kept as the original, converted once to 16 kHz mono wav,
-and that wav goes to both the STT provider and parselmouth for voice features.
+Each upload is kept as the original, converted once to 16 kHz mono wav, and that wav
+goes to both Wispr Flow (transcript) and parselmouth (voice features).
 
-Try it on a saved file:
+Try speech-to-text on a saved file:
 
 ```bash
 .venv\Scripts\python scripts\try_stt.py samples\tamil_chat.m4a --lang ta
