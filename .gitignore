@@ -1,0 +1,29 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Runtime data (SQLite DB, uploaded + converted audio, TTS replies)
+data/
+*.db
+*.sqlite3
+
+# Test/demo audio (patient voice is sensitive) — keep only the README
+samples/**
+!samples/
+!samples/README.md
+!samples/baseline/
+samples/baseline/**
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
