@@ -1,6 +1,7 @@
-"""Audio handling: convert uploads to 16 kHz mono wav and check they are usable.
+"""Audio handling: convert uploads to 16 kHz mono wav, check they are usable, and
+extract voice features from the anchor-phrase clip (parselmouth / Praat).
 
-Step 2 (parselmouth voice features) will be added to this module.
+Praat parameters follow docs/SPEC.md step 2 exactly.
 """
 from __future__ import annotations
 
@@ -113,3 +114,79 @@ def prepare_upload(in_path: str | Path, out_path: str | Path) -> tuple[Path, Aud
     """Convert an upload to wav and validate it. Raises AudioRejected."""
     wav = convert_to_wav(in_path, out_path)
     return wav, check_audio(wav)
+
+
+# ---------------------------------------------------------------------------
+# Voice features (docs/SPEC.md step 2). Run on the anchor-phrase clip only.
+# ---------------------------------------------------------------------------
+
+PITCH_FLOOR = 75.0
+PITCH_CEILING = 500.0
+TRIM_DB_BELOW_MAX = 25.0
+MIN_VOICED_S = 1.0
+FEATURE_NAMES = ("f0_mean", "f0_sd", "jitter", "shimmer", "hnr", "duration_s")
+
+REPEAT_MESSAGE = "Sorry, I couldn't hear your voice clearly. Please say the phrase again."
+
+
+@dataclass
+class VoiceFeatures:
+    f0_mean: float     # Hz, voiced frames only
+    f0_sd: float       # Hz, voiced frames only
+    jitter: float      # local jitter, fraction (0.01 = 1%)
+    shimmer: float     # local shimmer, fraction
+    hnr: float         # mean harmonics-to-noise ratio, dB
+    duration_s: float  # duration after trimming leading/trailing silence
+    voiced_s: float    # seconds of voiced pitch frames (used for the 1 s check)
+
+    def as_dict(self) -> dict[str, float]:
+        return {name: getattr(self, name) for name in FEATURE_NAMES}
+
+
+def _trim_silence(snd):
+    """Cut leading/trailing frames whose intensity is > 25 dB below the clip maximum."""
+    intensity = snd.to_intensity(minimum_pitch=PITCH_FLOOR)
+    values = intensity.values[0]
+    times = intensity.xs()
+    loud = np.nonzero(values >= values.max() - TRIM_DB_BELOW_MAX)[0]
+    if len(loud) == 0:
+        return snd
+    start, end = float(times[loud[0]]), float(times[loud[-1]])
+    if end - start <= 0:
+        return snd
+    return snd.extract_part(from_time=start, to_time=end, preserve_times=False)
+
+
+def extract_features(wav_path: str | Path) -> VoiceFeatures:
+    """Compute voice features from a 16 kHz mono wav. Raises AudioRejected if unusable."""
+    import parselmouth
+    from parselmouth.praat import call
+
+    snd = _trim_silence(parselmouth.Sound(str(wav_path)))
+
+    pitch = snd.to_pitch(pitch_floor=PITCH_FLOOR, pitch_ceiling=PITCH_CEILING)
+    f0 = pitch.selected_array["frequency"]
+    voiced = f0[f0 > 0]
+    voiced_s = len(voiced) * pitch.dt
+    if voiced_s < MIN_VOICED_S:
+        raise AudioRejected(f"only {voiced_s:.2f}s voiced (< {MIN_VOICED_S}s)", REPEAT_MESSAGE)
+
+    pp = call(snd, "To PointProcess (periodic, cc)", PITCH_FLOOR, PITCH_CEILING)
+    jitter = call(pp, "Get jitter (local)", 0, 0, 0.0001, 0.02, 1.3)
+    shimmer = call([snd, pp], "Get shimmer (local)", 0, 0, 0.0001, 0.02, 1.3, 1.6)
+    harm = call(snd, "To Harmonicity (cc)", 0.01, PITCH_FLOOR, 0.1, 1.0)
+    hnr = call(harm, "Get mean", 0, 0)
+
+    feats = VoiceFeatures(
+        f0_mean=float(np.mean(voiced)),
+        f0_sd=float(np.std(voiced)),
+        jitter=float(jitter),
+        shimmer=float(shimmer),
+        hnr=float(hnr),
+        duration_s=float(snd.get_total_duration()),
+        voiced_s=round(float(voiced_s), 3),
+    )
+    bad = [k for k, v in feats.as_dict().items() if not np.isfinite(v)]
+    if bad:
+        raise AudioRejected(f"feature(s) undefined: {', '.join(bad)}", REPEAT_MESSAGE)
+    return feats
