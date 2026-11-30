@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Suno check-in</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 520px; margin: 0 auto; padding: 16px; font-size: 18px; }
+  select, button { font-size: 20px; padding: 10px; width: 100%; margin: 8px 0; }
+  .mic { padding: 24px; border-radius: 12px; border: 0; background: #1565c0; color: #fff; }
+  .mic.rec { background: #c62828; }
+  .step { display: none; } .step.on { display: block; }
+  .anchor { font-size: 24px; padding: 12px; background: #f1f1f1; border-radius: 8px; }
+  .spinner { width: 48px; height: 48px; border: 6px solid #ddd; border-top-color: #1565c0;
+             border-radius: 50%; animation: spin 1s linear infinite; margin: 24px auto; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .card { padding: 24px; border-radius: 16px; color: #fff; font-size: 24px; }
+  .GREEN { background: #2e7d32; } .AMBER { background: #f9a825; color: #000; }
+  .RED { background: #c62828; } .EMERGENCY { background: #6a0000; }
+  .err { color: #c62828; }
+</style>
+</head>
+<body>
+<h1>Suno</h1>
+<select id="patient"></select>
+
+<div id="s1" class="step on">
+  <h2>Step 1</h2>
+  <button class="mic" id="mic1">🎤 How did you sleep?</button>
+</div>
+
+<div id="s2" class="step">
+  <h2>Step 2: please read aloud</h2>
+  <p class="anchor" id="anchorText"></p>
+  <button class="mic" id="mic2">🎤 Record</button>
+</div>
+
+<div id="s3" class="step">
+  <div class="spinner"></div>
+  <p style="text-align:center">Suno is listening...</p>
+</div>
+
+<div id="s4" class="step">
+  <div class="card" id="card"></div>
+  <button id="again">New check-in</button>
+</div>
+
+<p class="err" id="err"></p>
+
+<script>
+const $ = id => document.getElementById(id);
+let patients = [], chatBlob = null;
+const LANG = { ta: "ta-IN", hi: "hi-IN", en: "en-IN" };
+
+function show(step) {
+  for (const s of ["s1", "s2", "s3", "s4"]) $(s).classList.toggle("on", s === step);
+}
+function current() { return patients.find(p => String(p.id) === $("patient").value); }
+
+async function loadPatients() {
+  const r = await fetch("/api/patients");
+  patients = await r.json();
+  $("patient").replaceChildren(...patients.map(p =>
+    new Option(`${p.name} (${p.language})`, p.id)));
+}
+
+// Click once to start, click again to stop. Resolves with the recorded Blob.
+function recorder(button, label) {
+  let rec = null, chunks = [];
+  return () => new Promise(async (resolve, reject) => {
+    button.onclick = null;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      rec = new MediaRecorder(stream);
+      chunks = [];
+      rec.ondataavailable = e => chunks.push(e.data);
+      rec.onstop = () => {
+        stream.getTracks().forEach(t => t.stop());
+        button.classList.remove("rec");
+        button.textContent = label;
+        resolve(new Blob(chunks, { type: rec.mimeType }));
+      };
+      rec.start();
+      button.classList.add("rec");
+      button.textContent = "⏹ Stop";
+      button.onclick = () => rec.stop();
+    } catch (e) { reject(e); }
+  });
+}
+
+function ext(blob) { return blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "m4a" : "webm"; }
+
+function speak(text, lang) {
+  if (!("speechSynthesis" in window)) return;
+  const tag = LANG[lang] || "en-IN";
+  const voice = speechSynthesis.getVoices().find(v => v.lang.replace("_", "-").startsWith(tag.slice(0, 2)));
+  if (!voice) return;  // no voice for this language: text only
+  const u = new SpeechSynthesisUtterance(text);
+  u.voice = voice; u.lang = voice.lang;
+  speechSynthesis.speak(u);
+}
+
+function step1() {
+  $("err").textContent = "";
+  show("s1");
+  const label = $("mic1").textContent;
+  $("mic1").onclick = () => recorder($("mic1"), label)().then(blob => {
+    chatBlob = blob;
+    $("anchorText").textContent = current().anchor_text;
+    step2();
+  }).catch(e => { $("err").textContent = e.message; step1(); });
+}
+
+function step2() {
+  show("s2");
+  const label = $("mic2").textContent;
+  $("mic2").onclick = () => recorder($("mic2"), label)().then(send)
+    .catch(e => { $("err").textContent = e.message; step2(); });
+}
+
+async function send(anchorBlob) {
+  show("s3");
+  const p = current();
+  const fd = new FormData();
+  fd.append("patient_id", p.id);
+  fd.append("chat_audio", chatBlob, "chat." + ext(chatBlob));
+  fd.append("anchor_audio", anchorBlob, "anchor." + ext(anchorBlob));
+  try {
+    const r = await fetch("/api/checkin", { method: "POST", body: fd });
+    const body = await r.json();
+    if (!r.ok) {
+      const d = body.detail;
+      throw new Error(typeof d === "string" ? d : (d && d.user_message) || JSON.stringify(d));
+    }
+    $("card").className = "card " + body.risk;
+    $("card").innerHTML = `<b>${body.risk}</b><p></p>`;
+    $("card").querySelector("p").textContent = body.reply_text_native;
+    show("s4");
+    speak(body.reply_text_native, p.language);
+  } catch (e) {
+    $("err").textContent = e.message;
+    step1();
+  }
+}
+
+$("again").onclick = step1;
+$("patient").onchange = step1;
+if ("speechSynthesis" in window) speechSynthesis.getVoices();  // warm up voice list
+loadPatients().then(step1).catch(e => $("err").textContent = e.message);
+</script>
+</body>
+</html>

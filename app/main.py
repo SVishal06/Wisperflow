@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -132,5 +133,14 @@ def checkin(patient_id: int = Form(...), chat_audio: UploadFile = File(...),
     return checkin_out(row)
 
 
-# Mounted last so /api routes take priority.
-app.mount("/", StaticFiles(directory=STATIC_DIR, html=True, check_dir=False), name="static")
+@app.get("/", include_in_schema=False)
+def patient_page():
+    return FileResponse(STATIC_DIR / "patient.html")
+
+
+@app.get("/dashboard", include_in_schema=False)
+def dashboard_page():
+    return FileResponse(STATIC_DIR / "dashboard.html")
+
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR, check_dir=False), name="static")

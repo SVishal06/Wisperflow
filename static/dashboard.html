@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Suno dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; }
+  main { display: flex; gap: 24px; flex-wrap: wrap; }
+  #list { min-width: 260px; }
+  #list div { padding: 10px; border-bottom: 1px solid #ddd; cursor: pointer; }
+  #list div:hover { background: #f5f5f5; }
+  #detail { flex: 1; min-width: 320px; }
+  .badge { padding: 2px 8px; border-radius: 6px; color: #fff; font-size: 13px; float: right; }
+  .GREEN { background: #2e7d32; } .AMBER { background: #f9a825; color: #000; }
+  .RED { background: #c62828; } .EMERGENCY { background: #6a0000; } .NONE { background: #999; }
+  footer { margin-top: 32px; color: #666; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>Suno dashboard</h1>
+<main>
+  <div id="list">Loading...</div>
+  <div id="detail"><p>Select a patient.</p></div>
+</main>
+<footer>Prototype, not a medical device. Thresholds not clinically validated.</footer>
+
+<script>
+const ORDER = { EMERGENCY: 0, RED: 1, AMBER: 2, GREEN: 3, NONE: 4 };
+// Must match app/baseline.py (BASELINE_N, MAD_SCALE, Z_THRESHOLD, hnr MAD floor).
+const BASELINE_N = 5, MAD_SCALE = 1.4826, Z = 2.0, HNR_FLOOR = 0.5;
+let chart = null;
+
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const median = a => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+async function load() {
+  const patients = await (await fetch("/api/patients")).json();
+  const rows = await Promise.all(patients.map(async p => {
+    const hist = await (await fetch(`/api/patients/${p.id}/history`)).json();
+    return { p, hist, risk: hist.length ? hist[0].risk : "NONE" };
+  }));
+  rows.sort((a, b) => ORDER[a.risk] - ORDER[b.risk] || a.p.name.localeCompare(b.p.name));
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  for (const r of rows) {
+    const d = document.createElement("div");
+    d.innerHTML = `${esc(r.p.name)} <span class="badge ${r.risk}">${r.risk === "NONE" ? "no check-ins" : r.risk}</span>`;
+    d.onclick = () => showPatient(r);
+    list.appendChild(d);
+  }
+  if (!rows.length) list.textContent = "No patients.";
+}
+
+function showPatient({ p, hist }) {
+  const el = document.getElementById("detail");
+  if (!hist.length) { el.innerHTML = `<h2>${esc(p.name)}</h2><p>No check-ins yet.</p>`; return; }
+  const last = hist[0];
+  const yes = Object.entries(last.symptoms || {})
+    .filter(([k, v]) => v === true).map(([k]) => k.replaceAll("_", " "));
+  el.innerHTML = `
+    <h2>${esc(p.name)} <span class="badge ${last.risk}">${last.risk}</span></h2>
+    <p><small>${esc(last.created_at)} · baseline ${esc(last.baseline.status)} ${esc(last.baseline.progress)}</small></p>
+    <h3>Transcript</h3><p>${esc(last.transcript)}</p>
+    <h3>Summary</h3><p>${esc(last.symptoms?.summary_en)}</p>
+    <h3>Symptoms</h3><p>${yes.length ? yes.map(esc).join(", ") : "none reported"}</p>
+    <h3>Reasons</h3><ul>${(last.reasons || []).map(r => `<li>${esc(r)}</li>`).join("") || "<li>none</li>"}</ul>
+    <h3>HNR over check-ins</h3><canvas id="hnr"></canvas>`;
+
+  const old = [...hist].reverse();  // oldest first
+  const labels = old.map(c => c.created_at.slice(0, 10));
+  const hnr = old.map(c => c.features?.hnr ?? null);
+  const datasets = [];
+  if (old.length >= BASELINE_N) {
+    const base = hnr.slice(0, BASELINE_N);
+    const med = median(base);
+    const mad = median(base.map(x => Math.abs(x - med)));
+    const half = Z * MAD_SCALE * Math.max(mad, HNR_FLOOR);
+    datasets.push(
+      { label: "baseline -2z", data: labels.map(() => med - half), borderColor: "transparent", pointRadius: 0, fill: false },
+      { label: "baseline band", data: labels.map(() => med + half), borderColor: "transparent", pointRadius: 0,
+        backgroundColor: "rgba(46,125,50,0.15)", fill: "-1" });
+  }
+  datasets.push({ label: "HNR (dB)", data: hnr, borderColor: "#1565c0", tension: 0.2 });
+  if (chart) chart.destroy();
+  chart = new Chart(document.getElementById("hnr"), {
+    type: "line", data: { labels, datasets },
+    options: { plugins: { legend: { labels: { filter: i => i.text !== "baseline -2z" } } } },
+  });
+}
+
+load().catch(e => document.getElementById("list").textContent = "Error: " + e.message);
+</script>
+</body>
+</html>
