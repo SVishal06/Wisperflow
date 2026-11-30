@@ -4,40 +4,104 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Suno check-in</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Tamil:wght@400;600&display=swap" rel="stylesheet">
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 520px; margin: 0 auto; padding: 16px; font-size: 18px; }
-  select, button { font-size: 20px; padding: 10px; width: 100%; margin: 8px 0; }
-  .mic { padding: 24px; border-radius: 12px; border: 0; background: #1565c0; color: #fff; }
-  .mic.rec { background: #c62828; }
-  .step { display: none; } .step.on { display: block; }
-  .anchor { font-size: 24px; padding: 12px; background: #f1f1f1; border-radius: 8px; }
-  .spinner { width: 48px; height: 48px; border: 6px solid #ddd; border-top-color: #1565c0;
-             border-radius: 50%; animation: spin 1s linear infinite; margin: 24px auto; }
+  :root { --teal: #0F766E; --teal-light: #F0FDFA; --ink: #0F172A; --muted: #64748B; --line: #E2E8F0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #F6F8FB; color: var(--ink);
+         font-family: Inter, "Noto Sans Tamil", system-ui, sans-serif; font-size: 17px; line-height: 1.5;
+         -webkit-font-smoothing: antialiased; }
+  .topbar { background: #fff; border-bottom: 1px solid var(--line); }
+  .topbar-in { max-width: 480px; margin: 0 auto; padding: 14px 20px; }
+  .brand { margin: 0; font-size: 24px; font-weight: 700; color: var(--teal); letter-spacing: -0.02em; }
+  .subtitle { margin: 0; font-size: 13px; color: var(--muted); }
+  .wrap { max-width: 480px; margin: 20px auto; padding: 0 16px; }
+  .panel { background: #fff; border-radius: 20px; padding: 24px;
+           box-shadow: 0 1px 2px rgba(15,23,42,.04), 0 8px 24px rgba(15,23,42,.06); }
+  label.field { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+  select { width: 100%; font: inherit; font-size: 17px; padding: 12px 14px; border: 1px solid var(--line);
+           border-radius: 12px; background: #fff; color: var(--ink); }
+  .step { display: none; text-align: center; margin-top: 24px; } .step.on { display: block; }
+  .step-label { margin: 0; font-size: 13px; font-weight: 600; color: var(--teal);
+                text-transform: uppercase; letter-spacing: .06em; }
+  .prompt { margin: 6px 0 20px; font-size: 22px; font-weight: 600; }
+  .anchor { font-family: "Noto Sans Tamil", Inter, sans-serif; font-size: 24px; line-height: 1.6;
+            background: var(--teal-light); border: 1px solid #CCFBF1; color: #134E4A;
+            padding: 16px 18px; border-radius: 16px; margin: 0 0 24px; }
+  /* The mic icon sits beside the button: the script rewrites the button's text. */
+  .mic-wrap { position: relative; width: 96px; height: 96px; margin: 0 auto; }
+  .mic { width: 96px; height: 96px; border-radius: 50%; border: 0; background: var(--teal);
+         font-size: 0; color: transparent; cursor: pointer; padding: 0;
+         box-shadow: 0 6px 16px rgba(15,118,110,.35); transition: transform .15s ease, background .15s ease; }
+  .mic:hover { background: #115E59; }
+  .mic:active { transform: scale(.96); }
+  .mic:focus-visible { outline: 3px solid #99F6E4; outline-offset: 4px; }
+  .mic-icon { position: absolute; inset: 0; margin: auto; pointer-events: none; }
+  .mic.rec { animation: pulse 1.2s ease-out infinite; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(220,38,38,.6), 0 0 0 4px #DC2626; }
+    100% { box-shadow: 0 0 0 22px rgba(220,38,38,0), 0 0 0 4px #DC2626; }
+  }
+  .hint { margin: 14px 0 0; font-size: 14px; color: var(--muted); }
+  .hint .recording { display: none; color: #DC2626; font-weight: 600; }
+  .mic-wrap:has(.mic.rec) + .hint .idle { display: none; }
+  .mic-wrap:has(.mic.rec) + .hint .recording { display: inline; }
+  .spinner { width: 52px; height: 52px; border: 5px solid #CCFBF1; border-top-color: var(--teal);
+             border-radius: 50%; animation: spin .9s linear infinite; margin: 16px auto; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .card { padding: 24px; border-radius: 16px; color: #fff; font-size: 24px; }
-  .GREEN { background: #2e7d32; } .AMBER { background: #f9a825; color: #000; }
-  .RED { background: #c62828; } .EMERGENCY { background: #6a0000; }
-  .err { color: #c62828; }
+  .listening { margin: 0 0 8px; font-weight: 600; color: var(--teal); }
+  .card { width: 100%; padding: 24px; border-radius: 16px; text-align: left; }
+  .card b { display: inline-block; font-size: 13px; letter-spacing: .08em; padding: 4px 10px;
+            border-radius: 999px; background: rgba(255,255,255,.6); }
+  .card p { font-family: "Noto Sans Tamil", Inter, sans-serif; font-size: 20px; line-height: 1.6; margin: 12px 0 0; }
+  .GREEN { background: #DCFCE7; color: #166534; }
+  .AMBER { background: #FEF3C7; color: #92400E; }
+  .RED { background: #FEE2E2; color: #991B1B; }
+  .EMERGENCY { background: #991B1B; color: #fff; }
+  .EMERGENCY b { background: rgba(255,255,255,.2); }
+  #again { margin-top: 16px; width: 100%; font: inherit; font-weight: 600; padding: 12px; border-radius: 12px;
+           border: 1px solid var(--line); background: #fff; color: var(--teal); cursor: pointer; }
+  #again:hover { background: var(--teal-light); }
+  .err { color: #B91C1C; font-size: 15px; text-align: center; margin: 16px 0 0; }
+  .err:empty { display: none; }
 </style>
 </head>
 <body>
-<h1>Suno</h1>
+<header class="topbar"><div class="topbar-in">
+  <p class="brand">Suno</p>
+  <p class="subtitle">Voice check-in for heart health</p>
+</div></header>
+
+<main class="wrap"><div class="panel">
+<label class="field" for="patient">Patient</label>
 <select id="patient"></select>
 
 <div id="s1" class="step on">
-  <h2>Step 1</h2>
-  <button class="mic" id="mic1">🎤 How did you sleep?</button>
+  <p class="step-label">Step 1 of 2</p>
+  <p class="prompt">How did you sleep?</p>
+  <div class="mic-wrap">
+    <button class="mic" id="mic1">🎤 How did you sleep?</button>
+    <svg class="mic-icon" viewBox="0 0 24 24" width="40" height="40" aria-hidden="true" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/></svg>
+  </div>
+  <p class="hint"><span class="idle">Tap the mic and tell me</span><span class="recording">Recording… tap again to stop</span></p>
 </div>
 
 <div id="s2" class="step">
-  <h2>Step 2: please read aloud</h2>
+  <p class="step-label">Step 2 of 2</p>
+  <p class="prompt">Please read this aloud</p>
   <p class="anchor" id="anchorText"></p>
-  <button class="mic" id="mic2">🎤 Record</button>
+  <div class="mic-wrap">
+    <button class="mic" id="mic2">🎤 Record</button>
+    <svg class="mic-icon" viewBox="0 0 24 24" width="40" height="40" aria-hidden="true" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/></svg>
+  </div>
+  <p class="hint"><span class="idle">Tap the mic, then read the line</span><span class="recording">Recording… tap again to stop</span></p>
 </div>
 
 <div id="s3" class="step">
   <div class="spinner"></div>
-  <p style="text-align:center">Suno is listening...</p>
+  <p class="listening">Suno is listening...</p>
 </div>
 
 <div id="s4" class="step">
@@ -46,6 +110,7 @@
 </div>
 
 <p class="err" id="err"></p>
+</div></main>
 
 <script>
 const $ = id => document.getElementById(id);
