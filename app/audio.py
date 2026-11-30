@@ -20,6 +20,11 @@ MIN_DURATION_S = 2.0
 FRAME_SOUND_DBFS = -45.0
 # Reject if less than this fraction of frames contain sound.
 MIN_SOUND_FRACTION = 0.15
+# Quiet phone mics: one fixed gain per clip brings the peak up to TARGET_PEAK_DBFS,
+# capped at MAX_GAIN_DB so near-silent noise isn't blown up into "sound". A single
+# linear gain leaves jitter, shimmer and HNR unchanged (unlike dynamic loudnorm).
+TARGET_PEAK_DBFS = -3.0
+MAX_GAIN_DB = 30.0
 
 RETRY_MESSAGE = "Sorry, I couldn't hear that clearly. Please try again."
 
@@ -110,9 +115,28 @@ def check_audio(wav_path: str | Path) -> AudioCheck:
     return AudioCheck(round(duration, 2), round(sound_fraction, 3), round(peak_dbfs, 1))
 
 
+def normalize_gain(wav_path: str | Path) -> float:
+    """Apply one fixed gain in place (see TARGET_PEAK_DBFS). Returns the gain in dB."""
+    samples, sr = read_wav(wav_path)
+    peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
+    if peak <= 0:
+        return 0.0
+    gain_db = min(TARGET_PEAK_DBFS - 20 * np.log10(peak), MAX_GAIN_DB)
+    if gain_db <= 0:
+        return 0.0
+    scaled = np.clip(samples * 10 ** (gain_db / 20), -1.0, 32767 / 32768)
+    with wave.open(str(wav_path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes((scaled * 32768).astype(np.int16).tobytes())
+    return float(gain_db)
+
+
 def prepare_upload(in_path: str | Path, out_path: str | Path) -> tuple[Path, AudioCheck]:
-    """Convert an upload to wav and validate it. Raises AudioRejected."""
+    """Convert an upload to wav, normalize its gain, and validate it. Raises AudioRejected."""
     wav = convert_to_wav(in_path, out_path)
+    normalize_gain(wav)
     return wav, check_audio(wav)
 
 
