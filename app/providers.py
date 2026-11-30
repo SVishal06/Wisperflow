@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,9 +21,16 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 load_dotenv()
+log = logging.getLogger(__name__)
 
-HTTP_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
-DEFAULT_MODEL = "gemini-3.5-flash"
+# Per attempt: an overloaded model is skipped quickly instead of stalling the check-in.
+HTTP_TIMEOUT = httpx.Timeout(20.0, connect=10.0)
+# Fallback chain, tried in order (override with GEMINI_MODELS=comma,list in .env).
+DEFAULT_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash",
+                  "gemini-2.5-pro")
+# Overloaded / temporarily unavailable: try the next model. Other errors (bad key,
+# bad request) would fail the same way on every model, so they are raised at once.
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 
 class ProviderError(Exception):
@@ -50,31 +58,52 @@ def language_name(code: str) -> str:
     return LANGUAGE_NAMES.get(code, code)
 
 
+def configured_models() -> list[str]:
+    env = [m.strip() for m in os.getenv("GEMINI_MODELS", "").split(",") if m.strip()]
+    return env or list(DEFAULT_MODELS)
+
+
 class GeminiClient:
-    """Minimal generateContent client: send parts, get the answer text back."""
+    """Minimal generateContent client: send parts, get the answer text back.
+
+    Tries each model in `models` in turn; moves on after a timeout, network error
+    or retryable HTTP status (see RETRYABLE_STATUS).
+    """
 
     BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-    DEFAULT_MODEL = DEFAULT_MODEL
-    MODEL_ENV = ""  # optional env var that overrides the model for this client
 
     def __init__(self, api_key: str | None = None, model: str | None = None,
-                 client: httpx.Client | None = None):
+                 client: httpx.Client | None = None, models: list[str] | None = None):
         self.api_key = api_key or _require_key("GEMINI_API_KEY")
-        env_model = os.getenv(self.MODEL_ENV, "").strip() if self.MODEL_ENV else ""
-        self.model = model or env_model or self.DEFAULT_MODEL
+        self.models = [model] if model else list(models or configured_models())
         self.client = client or httpx.Client(timeout=HTTP_TIMEOUT)
+        self.used_model: str | None = None  # model that produced the last answer
 
     def generate(self, parts: list[dict], generation_config: dict) -> tuple[str, dict]:
         body = {"contents": [{"role": "user", "parts": parts}],
                 "generationConfig": generation_config}
-        url = f"{self.BASE_URL}/{self.model}:generateContent"
-        try:
-            resp = self.client.post(url, json=body, headers={"x-goog-api-key": self.api_key})
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"Gemini request failed: {exc}") from exc
-        if resp.status_code != 200:
-            raise ProviderError(f"Gemini HTTP {resp.status_code}: {resp.text[:300]}")
-        data = resp.json()
+        failures = []
+        for model in self.models:
+            url = f"{self.BASE_URL}/{model}:generateContent"
+            try:
+                resp = self.client.post(url, json=body,
+                                        headers={"x-goog-api-key": self.api_key})
+            except httpx.HTTPError as exc:
+                failures.append(f"{model}: {exc or type(exc).__name__}")
+                log.warning("Gemini %s failed (%s), trying next model", model, exc)
+                continue
+            if resp.status_code in RETRYABLE_STATUS:
+                failures.append(f"{model}: HTTP {resp.status_code}")
+                log.warning("Gemini %s HTTP %s, trying next model", model, resp.status_code)
+                continue
+            if resp.status_code != 200:
+                raise ProviderError(f"Gemini {model} HTTP {resp.status_code}: {resp.text[:300]}")
+            self.used_model = model
+            return self._answer(resp.json())
+        raise ProviderError("Gemini request failed on every model: " + "; ".join(failures))
+
+    @staticmethod
+    def _answer(data: dict) -> tuple[str, dict]:
         candidates = data.get("candidates") or []
         if not candidates:
             reason = (data.get("promptFeedback") or {}).get("blockReason", "no candidates")
@@ -107,7 +136,6 @@ no timestamps, no notes, no markdown.
 class GeminiSTT(GeminiClient):
     """POST the wav inline (base64) to generateContent with a verbatim-transcription prompt."""
 
-    MODEL_ENV = "GEMINI_STT_MODEL"
     MAX_BYTES = 20 * 1024 * 1024  # documented limit for inline data (whole request)
 
     def transcribe(self, wav_path: str | Path, language: str,

@@ -29,7 +29,7 @@ ffmpeg: used from `FFMPEG_PATH`, else from PATH, else the binary bundled with `i
 
 | Service | Used for | Key |
 |---|---|---|
-| Google Gemini | Speech-to-text (verbatim Tamil, Hindi, code-mixed; no translation), symptom extraction (JSON), spoken reply (TTS). STT model: `gemini-3.5-flash` (override with `GEMINI_STT_MODEL`) | `GEMINI_API_KEY` |
+| Google Gemini | Speech-to-text (verbatim Tamil, Hindi, code-mixed; no translation), symptom extraction (JSON), spoken reply (TTS). Models: `gemini-3.5-flash`, falling back to flash-lite / 2.5-flash / 2.5-pro on overload or 20 s timeout (override with `GEMINI_MODELS`) | `GEMINI_API_KEY` |
 
 Each upload is kept as the original, converted once to 16 kHz mono wav, and that wav
 goes to both Gemini (transcript) and parselmouth (voice features).

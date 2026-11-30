@@ -55,9 +55,48 @@ def test_hindi_prompt_and_thought_parts_skipped(wav):
     assert t.text == "मुझे साँस लेने में problem है"
 
 
-def test_model_from_env(monkeypatch):
-    monkeypatch.setenv("GEMINI_STT_MODEL", "gemini-x")
-    assert GeminiSTT(api_key="k").model == "gemini-x"
+def test_models_from_env(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODELS", " gemini-x, gemini-y ,")
+    assert GeminiSTT(api_key="k").models == ["gemini-x", "gemini-y"]
+
+
+def test_default_chain_starts_with_flash(monkeypatch):
+    monkeypatch.delenv("GEMINI_MODELS", raising=False)
+    assert GeminiSTT(api_key="k").models[0] == "gemini-3.5-flash"
+
+
+def chain_client(responses, tried):
+    """responses: model -> status code, or an exception to raise."""
+    def handler(request):
+        model = request.url.path.rsplit("/", 1)[1].split(":")[0]
+        tried.append(model)
+        r = responses[model]
+        if isinstance(r, Exception):
+            raise r
+        return httpx.Response(r, json=ok({"text": f"from {model}"}) if r == 200 else {})
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_falls_back_on_503_and_timeout(wav):
+    tried = []
+    c = chain_client({"a": 503, "b": httpx.ReadTimeout("slow"), "c": 200, "d": 200}, tried)
+    stt = GeminiSTT(api_key="k", models=["a", "b", "c", "d"], client=c)
+    assert stt.transcribe(wav, "ta").text == "from c"
+    assert tried == ["a", "b", "c"] and stt.used_model == "c"
+
+
+def test_all_models_fail(wav):
+    c = chain_client({"a": 503, "b": 429}, [])
+    with pytest.raises(ProviderError, match="every model.*a: HTTP 503.*b: HTTP 429"):
+        GeminiSTT(api_key="k", models=["a", "b"], client=c).transcribe(wav, "ta")
+
+
+def test_non_retryable_error_stops_chain(wav):
+    tried = []
+    c = chain_client({"a": 400, "b": 200}, tried)
+    with pytest.raises(ProviderError, match="400"):
+        GeminiSTT(api_key="k", models=["a", "b"], client=c).transcribe(wav, "ta")
+    assert tried == ["a"]
 
 
 def test_gemini_http_error(wav):
