@@ -23,6 +23,8 @@ copy .env.example .env      # then fill in GEMINI_API_KEY
 .venv\Scripts\python -m pytest -q
 ```
 
+Run with Docker: `docker compose up`, then open http://localhost:8000
+
 ffmpeg: used from `FFMPEG_PATH`, else from PATH, else the binary bundled with `imageio-ffmpeg`.
 
 ## External services

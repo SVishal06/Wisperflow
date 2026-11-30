@@ -6,6 +6,7 @@ risk -> reply text (English + patient's language) -> store -> respond.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import uuid
 from pathlib import Path
@@ -89,6 +90,9 @@ def checkin(patient_id: int = Form(...), chat_audio: UploadFile = File(...),
             anchor_audio: UploadFile = File(...)):
     patient = _patient_or_404(patient_id)
     lang = patient["language"]
+    if not os.getenv("GEMINI_API_KEY", "").strip():
+        raise HTTPException(503, "GEMINI_API_KEY is not set. Add it to .env "
+                                 "(see .env.example) and restart the server.")
 
     folder = db.data_dir() / "uploads" / uuid.uuid4().hex
     folder.mkdir(parents=True)

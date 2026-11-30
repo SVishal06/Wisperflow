@@ -14,6 +14,7 @@ NONE = dict(breathless_lying_flat=False, night_breathlessness=False, ankle_swell
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("SUNO_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     state = {"symptoms": dict(NONE), "calls": []}
 
     def fake_transcribe(wav, lang):
@@ -111,3 +112,14 @@ def test_provider_failure_is_502_and_nothing_stored(env, monkeypatch):
     r = post_checkin(client, pid, clip, clip)
     assert r.status_code == 502
     assert client.get(f"/api/patients/{pid}/history").json() == []
+
+
+def test_checkin_without_key_says_key_not_set(env, monkeypatch):
+    client = env[0]
+    monkeypatch.delenv("GEMINI_API_KEY")
+    pid = client.post("/api/patients", json={"name": "A", "language": "ta",
+                                             "anchor_text": "x"}).json()["id"]
+    r = client.post("/api/checkin", data={"patient_id": pid},
+                    files={"chat_audio": ("c.wav", b"x"), "anchor_audio": ("a.wav", b"x")})
+    assert r.status_code == 503
+    assert "GEMINI_API_KEY is not set" in r.json()["detail"]
