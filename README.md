@@ -5,9 +5,6 @@ A voice-first daily check-in for heart-failure patients after they are discharge
 Built for the Wispr Flow x Scaler "India Runs on Voice" hackathon (Healthcare track).
 
 > **Prototype, not a medical device.** Suno is an early-warning aid for health workers and does not diagnose anything. Risk rules and voice-drift thresholds are prototype values, **not clinically validated**. See [docs/SPEC.md](docs/SPEC.md).
-
-<!-- Screenshots: patient check-in page and health-worker dashboard -->
-
 ## The problem
 
 Heart-failure patients often get readmitted because fluid builds up slowly after discharge. The early signs are easy to miss: needing extra pillows at night, swollen ankles, getting breathless more easily. Follow-up calls depend on a health worker's time, and many patients are more comfortable speaking than typing, in their own language.
