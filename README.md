@@ -2,7 +2,7 @@
 
 A voice-first daily check-in for heart-failure patients after they are discharged from government hospitals in India. The patient speaks to it in Tamil, Hindi or a code-mixed mix with English. Suno listens to **what** they say and **how** they sound, and flags early warning signs to a health worker before the patient ends up back in hospital.
 
-Built solo for the Wispr Flow x Scaler "India Runs on Voice" hackathon (Healthcare track).
+Built for the Wispr Flow x Scaler "India Runs on Voice" hackathon (Healthcare track).
 
 > **Prototype, not a medical device.** Suno is an early-warning aid for health workers and does not diagnose anything. Risk rules and voice-drift thresholds are prototype values, **not clinically validated**. See [docs/SPEC.md](docs/SPEC.md).
 
